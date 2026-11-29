@@ -8,8 +8,154 @@
   repeater* card to read the repeater setting and set it to off, level 1 or
   level 2 (Set Repeater Functions 0x251), read back afterwards. For NodOn
   in-wall modules, whose repeater has no button: it works in the 5 minutes
-  after the module is powered up, or with a security code. Experimental.
-  ADR-0049.
+  after the module is powered up, or with a security code. Same transport as
+  QR pairing (ESP3 remote management). Experimental. ADR-0057.
+
+## [1.8.8-beta1] - 2026-11-29 (beta channel)
+
+### Fixed
+
+- **D2-50 ventilation units showed -64 °C** for an outdoor or supply air
+  temperature the unit has no sensor for. All four temperatures now show
+  unknown then, as indoor and exhaust air already did.
+
+## [1.8.7] - 2026-11-29
+
+Promoted to stable: 1.8.7-beta1 to beta15, see below. The next beta starts
+at 1.8.8-beta1.
+
+## [1.8.7-beta15] - 2026-11-28 (beta channel)
+
+### Fixed
+
+- **Menu button visible in the HA light theme.** Inside Home Assistant the
+  top bar takes HA's header colours, which are light in the light theme, but
+  the menu button and title stayed white, so the button was invisible on
+  phones. They now follow HA's header text colour. PR #78 by arno0392.
+- **Add Device button on the Devices page is translated**; it stayed in
+  English in every language. PR #78.
+
+## [1.8.7-beta14] - 2026-11-26 (beta channel)
+
+### Changed
+
+- **fastapi 0.165.0** (was 0.163.1): optional request and form size limits;
+  the defaults change nothing for the add-on's uploads. Dependabot PR #75.
+- **python-multipart 0.0.34** (was 0.0.33): faster form parsing, stricter
+  boundary and header handling. Dependabot PR #76.
+- **PyYAML 6.0.4** (was 6.0.3): fixes exponential merge key expansion, which
+  a crafted YAML file could use to stall the add-on. Dependabot PR #77.
+
+## [1.8.7-beta13] - 2026-11-23 (beta channel)
+
+### Added
+
+- **19 profiles get entities in Home Assistant**; before, only signal
+  strength and last seen: A5-04-04, A5-06-02, A5-09-0C, A5-10-03/05/10/12,
+  A5-12-00, A5-13-01 to 06, A5-30-04, D2-03-0A, D2-06-01, F6-04-01,
+  F6-05-01. Buttons of D2-03-0A and D2-06-01 as events and device triggers.
+  ADR-0055.
+- **D2-50-00**: indoor and exhaust air temperature, heat exchanger bypass.
+- **Encrypted sending** to secure devices: the app hands the device a key,
+  then encrypts every command addressed to it. Off until used. Tested with
+  simulated telegrams only. ADR-0056.
+
+### Fixed
+
+- **A5-13-01 weather stations**: the six telegram layouts were decoded over
+  each other; now the identifier selects one.
+- **Secure teach-in in three telegrams** was refused.
+
+## [1.8.7-beta12] - 2026-11-19 (beta channel)
+
+### Changed
+
+- **fastapi 0.163.1** (was 0.162.2): fixes for dependency cleanup when a
+  request is cancelled and for OpenAPI with nested computed fields. Drops
+  Python 3.10, which the add-on does not use (Python 3.14). Dependabot PR
+  #74.
+
+## [1.8.7-beta11] - 2026-11-15 (beta channel)
+
+### Fixed
+
+- **Secure PTM 210/215 rocker switches showed every press as released.**
+  Decrypted, such a switch sends a 4-bit button code (D2-03-00), not the
+  usual rocker byte. The app now translates it, so buttons, two-button
+  presses and rocker events work as with an unencrypted rocker. ADR-0054,
+  #62, thanks to butonche.
+- **Radiator valve entities were missing when a role was set.** A valve
+  (A5-20-01/04/06) has no light, switch or cover role; the app now stores
+  the role empty and ignores one set earlier, so the valve entities always
+  appear. #60, thanks to julispace.
+
+### Changed
+
+- **HORA SmartDrive MX (A5-20-04) confirmed** by julispace on several
+  drives; added to the device catalog.
+
+## [1.8.7-beta10] - 2026-11-13 (beta channel)
+
+### Added
+
+- **QR code pairing in Add Device.** A new *QR Code* option pairs and adds
+  an actuator in one step: name and QR label text are enough. The address
+  comes from the label, the sender is the transceiver's Base ID, and the
+  profile is the one the device reports. Nothing is added when pairing
+  fails. Suggested by fzuydwyck, ADR-0053, #67.
+
+### Changed
+
+- **QR pairing confirmed on real devices:** OPUS 563.010 (on/off) and
+  563.076 (on/off and dimming), with the Base ID as sender. Device catalog
+  and hints updated.
+
+## [1.8.7-beta9] - 2026-11-13 (beta channel)
+
+### Fixed
+
+- **QR code pairing of an OPUS 563.010 reported a failure.** The first test
+  on a real device (beta8) showed two things: the actuator takes a link
+  table entry only with the profile it reports about itself (D2-01-01, not
+  D2-01-00), and it does not acknowledge the final apply step although the
+  entry works. The app now writes the profile from the device's own answer
+  and no longer fails on the missing acknowledgement. Device catalog: the
+  563.010 is D2-01-01, paired by QR code with the Base ID as sender. ADR-0052,
+  #67, thanks to fzuydwyck.
+
+## [1.8.7-beta8] - 2026-11-12 (beta channel)
+
+### Changed
+
+- **QR code pairing hands the commands to the transceiver.** Remote
+  Commissioning commands now go to the USB300/TCM310 as ESP3 remote
+  management packets, and the module builds the radio telegrams and decodes
+  the answers itself, as EnOcean's own tools and FHEM do. A real OPUS
+  BRiDGE 563.010 answered none of the telegrams the app built, and this
+  rules out the app's own telegram format. A transceiver or gateway that
+  does not support these packets gets the app-built telegrams as before.
+  The log names the path used. The security code is still never logged.
+  ADR-0051, #67.
+
+## [1.8.7-beta7] - 2026-11-12 (beta channel)
+
+### Fixed
+
+- **D2-01 relays set up as a light showed a brightness slider that did
+  nothing** (e.g. NodOn SIN-2-2-01, D2-01-12). Brightness is now announced
+  only for the D2-01 types that can dim according to the specification (02,
+  03, 04, 05, 09, 16); the others are on/off lights. Entity IDs do not
+  change. ADR-0050, #73 by arno0392.
+
+## [1.8.7-beta6] - 2026-11-12 (beta channel)
+
+### Changed
+
+- **paho-mqtt 2.2.0** (was 2.1.0): rejects malformed MQTT packets instead of
+  failing on them, and keeps the keepalive running while large messages are
+  sent. Dependabot PR #71.
+- **fastapi 0.162.2** (was 0.162.0): documentation only upstream, no change
+  in behaviour. Dependabot PR #72.
 
 ## [1.8.7-beta5] - 2026-11-11 (beta channel)
 

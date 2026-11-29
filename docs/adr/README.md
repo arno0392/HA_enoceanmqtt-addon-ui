@@ -53,4 +53,12 @@ Rules:
 - [0046](0046-profiles-blueprints-secure.md) Profiles, blueprints and secure telegrams without a tester
 - [0047](0047-remote-commissioning-qr-pairing.md) QR code pairing through Remote Commissioning
 - [0048](0048-add-missing-channel.md) Add the missing channel of a two-channel module
-- [0049](0049-repeater-over-remote-commissioning.md) Radio repeater over Remote Commissioning
+- [0049](0049-no-esphome-serial-proxy.md) Stay on raw TCP, do not adopt ESPHome serial_proxy
+- [0050](0050-d2-01-light-dims-only-if-type-can.md) A D2-01 light gets brightness only if its type can dim
+- [0051](0051-recom-via-esp3-remote-management.md) Remote Commissioning through ESP3 remote management packets
+- [0052](0052-recom-link-entry-uses-reported-eep.md) The link table entry uses the EEP the device reports
+- [0053](0053-add-device-by-qr-code.md) Add Device by QR code
+- [0054](0054-secure-ptm-switch-code.md) Secure PTM switches: translate the D2-03-00 code to RPS
+- [0055](0055-entities-for-unmapped-profiles.md) Entities for profiles that had none
+- [0056](0056-encrypted-sending.md) Encrypted sending
+- [0057](0057-repeater-over-remote-commissioning.md) Radio repeater over Remote Commissioning

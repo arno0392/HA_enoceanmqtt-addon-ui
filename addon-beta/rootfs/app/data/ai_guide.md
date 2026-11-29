@@ -160,6 +160,9 @@ configs are cleared, unless a remaining device publishes the same unique ID.
 ### Switches and dimmers
 - Relay on F6: `actuator_type: switch` or `light` (no brightness).
 - Dimmer: `A5-38-08` with `actuator_type: light` (brightness works).
+- D2-01 with `actuator_type: light`: brightness only for the types that
+  can dim (02, 03, 04, 05, 09, 16). Any other type (e.g. D2-01-12 relay)
+  is an on/off light without a slider. ADR-0050.
   Eltako dimmers behind a FAM14 (FUD14) confirm with a rocker telegram
   without the level; the app keeps the last brightness.
 - A light that is off keeps its last level in `brightness` (SW / EDIM show
@@ -229,9 +232,13 @@ configs are cleared, unless a remaining device publishes the same unique ID.
 - *Command Pending* on means the valve has not been answered with the new
   value yet. Wait one radio interval before suspecting a problem.
 
-### Radiator valves A5-20-04 and A5-20-06 (since 1.8.7, not confirmed on hardware)
+### Radiator valves A5-20-04 and A5-20-06 (since 1.8.7; A5-20-04 confirmed with HORA SmartDrive MX)
 - Paired and answered like A5-20-01: interactive teach-in, the valve's
   teach-in query is answered and the sender ID stored.
+- A valve has no role: `actuator_type` is stored empty for A5-20-01/04/06
+  and ignored in discovery (since 1.8.7; a role set before hid all
+  valve entities, #60). Entities missing after teach-in with a version before 1.8.7:
+  delete the device and teach it in again.
 - A5-20-04: Target Temperature 10-30 °C, no Summer Mode. Entities Valve
   Position, Temperature, Feed Temperature, Local Set Point, Failure, Failure
   Code, Battery Low, Button Lock.
@@ -250,15 +257,42 @@ configs are cleared, unless a remaining device publishes the same unique ID.
   paired with. *Ventilation Mode* (off, level 1-4, automatic, on demand,
   supply air only, exhaust air only) and *Request Status*; all other values
   as sensors, from the basic and the extended status.
+- A temperature sent as -64 °C (raw 0, the unit has no such sensor) is
+  unknown in HA, for all four: outdoor, supply, indoor, exhaust (since
+  1.8.8-beta1; before, outdoor and supply showed -64 °C).
 
-### Secure devices (VAES, since 1.8.7, not confirmed on hardware)
+### Profiles with entities since 1.8.7 (not confirmed on hardware)
+- A5-04-04, A5-06-02, A5-09-0C, A5-10-03/05/10/12, A5-12-00, A5-13-01 to 06,
+  A5-30-04, D2-03-0A, D2-06-01, F6-04-01, F6-05-01: sensors, Manual Entry.
+- A5-13 weather stations send several layouts from one address: configure
+  A5-13-01, it has all entities.
+- D2-03-0A and D2-06-01 publish button events on `<device>/event` and device
+  triggers, as rockers do. ADR-0055.
+
+### Secure devices (VAES, since 1.8.7)
 - Create the device with its profile first, or start interactive teach-in,
   then trigger the device's secure teach-in. The key is stored, then every
-  secure telegram is verified (CMAC, rolling code) and decrypted. Only
-  receiving, no pre-shared key. Telegrams that fail the check are dropped
-  with a warning. Deleting the device deletes the key. Backups and exports
+  secure telegram is verified (CMAC, rolling code) and decrypted. No
+  pre-shared key. Telegrams that fail the check are dropped
+  with a warning. Deleting the device deletes the key. Two- and
+  three-telegram teach-ins are understood. Backups and exports
   carry the keys (`secure_devices.yaml`); a restore keeps a key the app
   already has for that address and drops keys of devices it removed.
+- Sending (since 1.8.7, simulated only, no hardware confirmation):
+  off until the app has sent the device a key. Device page, *Encrypted
+  sending*, or `POST /api/gateway/secure-teach-in/<device name>` with
+  `{"telegrams": 3}` (addressed) or 2 (broadcast), while the device is in
+  pairing mode. Needs a sender ID. Then every A5/D2 telegram addressed to it
+  goes out as RORG 31. `GET` on the same path shows `receives` and `sends`,
+  `DELETE` goes back to unencrypted. The teach-in itself is not acknowledged:
+  if the device ignores commands afterwards, `DELETE`. Commands over 5 data
+  bytes are refused (no chaining), so D2-50 modes and D2-33-00 heaters are
+  not supported. Broadcast commands (Eltako dimmers, F6) are never
+  encrypted. After restoring an old backup, send the key again. ADR-0056.
+- Secure PTM 210/215 rocker switches (configured as F6-02-01/02): their
+  decrypted data is a D2-03-00 code, translated to the F6 byte, so buttons
+  and rocker events work as with a plain rocker (since 1.8.7, #62,
+  ADR-0054). Before, every press decoded as a release.
 
 ### Remote Commissioning, QR code pairing (OPUS BRiDGE, since 1.8.7, experimental)
 - For actuators that pair through their QR label instead of a button. Create
@@ -267,10 +301,30 @@ configs are cleared, unless a remaining device publishes the same unique ID.
   `{"qr": "<label text>"}`. The app unlocks the device with the label's
   security code, writes its sender ID at the next free index of the inbound
   link table (learned wall switches stay) and locks it again.
+- Since 1.8.7 the commands go to the transceiver as ESP3 remote
+  management packets (type 7), which the USB300/TCM310 turns into radio
+  telegrams. The log says `ReCom ...: commands sent as ESP3 remote
+  management` or `... as SYS_EX telegrams` (fallback when the transceiver or
+  gateway answers RET_NOT_SUPPORTED or not at all). `no answer to function
+  0x006` with no RX line in between means the device sent nothing back:
+  check range (does a telegram from its address arrive?), the full QR text,
+  and the transceiver type. ADR-0051.
+- The link table entry uses the EEP the device reports in its ping answer,
+  not the configured profile (a 563.010 reports D2-01-01 and refuses
+  D2-01-00). The result lists it as `device_eep`; a different configured
+  profile is logged as a warning. Some devices do not acknowledge the final
+  apply step; the pairing still counts. ADR-0052.
+- Confirmed on real OPUS 563.010 and 563.076 (USB310, Base ID as sender).
+- Add Device, *QR Code* does it in one step: `POST /api/gateway/recom-add`
+  with `{"name": "...", "qr": "<label text>", "actuator_type": "", "room": ""}`.
+  Address from the label, sender = Base ID, profile from the ping answer,
+  role from the profile when empty (dimming D2-01 light, other D2-01
+  switch, D2-05 cover). Nothing is created when pairing fails; an address
+  that is already configured is refused (use the device page). ADR-0053.
 - Never ask the user to paste the QR code or security code into a chat or a
   public post. It unlocks the device.
 
-### Radio repeater over Remote Commissioning (beta, experimental, ADR-0049)
+### Radio repeater over Remote Commissioning (beta, experimental, ADR-0057)
 - D2 devices have a *Radio repeater* card: `POST /api/gateway/recom-repeater/<device name>`
   with `{"mode": null | "off" | "level1" | "level2", "code": null | "<8 hex or QR text>"}`.
   `mode` null only reads. The answer has `before`, and after a change `after`

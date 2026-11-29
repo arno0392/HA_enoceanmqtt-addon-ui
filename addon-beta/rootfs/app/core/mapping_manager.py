@@ -19,6 +19,11 @@ from core.valve_control import is_valve_eep, TEMP_RANGE as VALVE_TEMP_RANGE, SUM
 
 logger = logging.getLogger(__name__)
 
+# D2-01 types with the dimming function, from the "Supported function ... of
+# Type" table of the D2-01 specification (EEP 2.6.8, page 3). Every other
+# type only switches, although the telegram carries a dim value. Issue #73.
+DIMMABLE_D2_01 = {"D2-01-02", "D2-01-03", "D2-01-04", "D2-01-05", "D2-01-09", "D2-01-16"}
+
 
 def _rocker_button_binary_sensors() -> Dict[str, Any]:
     """Build the four per-button binary_sensor mappings for an RPS rocker
@@ -1392,9 +1397,11 @@ def _guard(field, expr=None):
     return f"{{{{ {expr} if value_json.{field} is defined else None }}}}"
 
 
-def _vent_temp(name):
+def _vent_temp(field, name):
+    # -64 °C is raw 0: the unit has no such sensor, shown as unknown
     return {"component": "sensor", "name": name, "device_class": "temperature",
-            "unit_of_measurement": "°C", "state_class": "measurement"}
+            "unit_of_measurement": "°C", "state_class": "measurement",
+            "value_template": _guard(field, f"(value_json.{field} if value_json.{field} > -64 else None)")}
 
 
 def _vent_flag(name, device_class=None, diagnostic=True):
@@ -1409,10 +1416,10 @@ def _vent_flag(name, device_class=None, diagnostic=True):
 _VENT_FIELDS = {
     "OMS": {"component": "sensor", "name": "Operation Mode", "icon": "mdi:fan",
             "value_template": _guard("OMS", "value_json.OMS_text")},
-    "OUTT": _vent_temp("Outdoor Air Temperature"),
-    "SPLYT": _vent_temp("Supply Air Temperature"),
-    "INT": _vent_temp("Indoor Air Temperature"),
-    "EXHT": _vent_temp("Exhaust Air Temperature"),
+    "OUTT": _vent_temp("OUTT", "Outdoor Air Temperature"),
+    "SPLYT": _vent_temp("SPLYT", "Supply Air Temperature"),
+    "INT": _vent_temp("INT", "Indoor Air Temperature"),
+    "EXHT": _vent_temp("EXHT", "Exhaust Air Temperature"),
     "SPLYFF": {"component": "sensor", "name": "Supply Air Flow", "unit_of_measurement": "m³/h",
                "device_class": "volume_flow_rate", "state_class": "measurement"},
     "EXHFF": {"component": "sensor", "name": "Exhaust Air Flow", "unit_of_measurement": "m³/h",
@@ -1453,8 +1460,8 @@ _VENT_FIELDS = {
             "value_template": _guard("IMS", "value_json.IMS | int")},
 }
 _VENT_TYPES = {
-    "D2-50-00": ["OMS", "SFP", "EFP", "DMS", "CPS", "DHS", "TOMS", "FMS", "AQS1", "MSS",
-                 "OUTT", "SPLYT", "SPLYFF", "EXHFF", "SPLYFS", "EXHFS", "SVI", "OHC", "IMS", "FS"],
+    "D2-50-00": ["OMS", "HBS", "SFP", "EFP", "DMS", "CPS", "DHS", "TOMS", "FMS", "AQS1", "MSS",
+                 "OUTT", "SPLYT", "INT", "EXHT", "SPLYFF", "EXHFF", "SPLYFS", "EXHFS", "SVI", "OHC", "IMS", "FS"],
     "D2-50-01": ["OMS", "SFP", "EFP", "DMS", "CPS", "OHS", "DHS", "TOMS", "FMS", "AQS1", "MSS",
                  "OUTT", "SPLYT", "SPLYFF", "EXHFF", "SPLYFS", "EXHFS", "SVI", "OHC", "IMS", "FS"],
     "D2-50-10": ["OMS", "DMS", "CPS", "OHS", "SHS", "TOMS", "FMS", "WTPS", "RTCS", "AQS1", "AQS2",
@@ -1471,6 +1478,10 @@ for _eep, _fields in _VENT_TYPES.items():
         _d.setdefault("value_template", _guard(_f))
         _m[_f] = _d
     DEFAULT_MAPPINGS[_eep] = _m
+
+# Profiles without entities before 1.8.7-beta13 (ADR-0055)
+from core.profile_mappings import MAPPINGS as _PROFILE_MAPPINGS
+DEFAULT_MAPPINGS.update(_PROFILE_MAPPINGS)
 
 class MappingManager:
     """Manages EEP to MQTT/HA entity mappings"""
@@ -1615,7 +1626,11 @@ class MappingManager:
         # A valve (A5-20-01) gets its sender ID only at teach-in, and that ID
         # is the gateway's, not the valve's. Keeping it out of the unique_id
         # keeps the entities when it is assigned (ADR-0029).
-        is_valve = is_valve_eep(eep_id) and not actuator_type
+        # A valve has no light/switch/cover role: its entities come from the
+        # profile. A role left over from the form hid them all (#60).
+        if is_valve_eep(eep_id):
+            actuator_type = ""
+        is_valve = is_valve_eep(eep_id)
         valve_controllable = is_valve and bool(device_sender)
         if is_valve:
             device_sender = ""
@@ -1656,11 +1671,15 @@ class MappingManager:
                     "device": device_info,
                     "availability": avail_config
                 }
-                if eep_id.upper().startswith("F6"):
+                eep_upper = eep_id.upper()
+                if eep_upper.startswith("F6") or (
+                        eep_upper.startswith("D2-01-") and eep_upper not in DIMMABLE_D2_01):
                     # A light actuator taught in as a rocker switches, it
-                    # cannot dim. Advertising brightness gives Home Assistant
-                    # a slider that does nothing, and on_command_type
-                    # "brightness" makes it send numbers instead of ON/OFF.
+                    # cannot dim, and neither can a D2-01 type without the
+                    # dimming function (#73). Advertising brightness gives
+                    # Home Assistant a slider that does nothing, and
+                    # on_command_type "brightness" makes it send numbers
+                    # instead of ON/OFF.
                     for key in ("brightness_command_topic", "brightness_state_topic",
                                 "brightness_value_template", "brightness_scale",
                                 "on_command_type"):
@@ -1824,6 +1843,11 @@ class MappingManager:
         from core.rocker_events import is_rocker_eep, discovery_configs as rocker_configs
         if not actuator_type and is_rocker_eep(eep_id):
             configs.extend(rocker_configs(self.build_unique_id, eep_id, device_address,
+                                          device_sender, device_name, mqtt_prefix, device_info))
+
+        from core.button_events import has_button_events, discovery_configs as button_configs
+        if not actuator_type and has_button_events(eep_id):
+            configs.extend(button_configs(self.build_unique_id, eep_id, device_address,
                                           device_sender, device_name, mqtt_prefix, device_info))
 
         if valve_controllable:

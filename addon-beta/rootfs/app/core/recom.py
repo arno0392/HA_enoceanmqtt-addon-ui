@@ -14,6 +14,14 @@ data field is always 8 bytes, filled from the left: an ERP1 SYS_EX telegram
 is 16 bytes long. 1.8.7-beta2/3 sent shorter ones, and real OPUS BRiDGE
 devices did not answer them (forum, post 20).
 
+Since 1.8.7-beta8 the commands go to the transceiver as ESP3
+REMOTE_MAN_COMMAND (packet type 7) first: the module builds the SYS_EX
+telegrams itself and hands answers back already decoded, as EnOcean's own
+tools and FHEM do. A real 563.010 answered none of the app-built telegrams,
+and this takes the app's bit packing out of the question. A module or
+gateway that does not support it gets the app-built SYS_EX telegrams as
+before. ADR-0051.
+
 Pairing:
 1. UNLOCK (0x001) with the security code from the QR label, twice
 2. PING (0x006), the answer (0x606) shows the device listens
@@ -24,7 +32,7 @@ Pairing:
    CHANGES (0x226); both acknowledged with 0x240
 6. LOCK (0x002)
 
-Repeater (ADR-0049): PING, GET REPEATER FUNCTIONS (0x250 -> 0x850), SET
+Repeater (ADR-0057): PING, GET REPEATER FUNCTIONS (0x250 -> 0x850), SET
 REPEATER FUNCTIONS (0x251, no answer), then 0x250 again to read back. With
 a security code wrapped in UNLOCK and LOCK; without one, in the unlock period
 after the device is powered up.
@@ -57,7 +65,7 @@ FN_GET_LINK_RESPONSE = 0x811
 FN_SET_LINK = 0x212
 FN_APPLY = 0x226
 FN_ACK = 0x240
-# Repeater (Remote Commissioning v1.3, A 1.1 and A 1.2), ADR-0049
+# Repeater (Remote Commissioning v1.3, A 1.1 and A 1.2), ADR-0057
 FN_GET_REPEATER = 0x250
 FN_GET_REPEATER_RESPONSE = 0x850
 FN_SET_REPEATER = 0x251
@@ -100,7 +108,19 @@ def parse_code(text: str) -> Optional[int]:
     raise ValueError("The security code is 8 hex digits, or the text of the QR label")
 
 
-_QR =re.compile(r"30S[0-9A-F]{4}([0-9A-F]{8})\+1P([0-9A-F]+)(?:\+.*?)?\+11Z([0-9A-F]{8})", re.I)
+_QR = re.compile(r"30S[0-9A-F]{4}([0-9A-F]{8})\+1P([0-9A-F]+)(?:\+.*?)?\+11Z([0-9A-F]{8})", re.I)
+
+
+def eep_from_ping(answer: bytes) -> Optional[str]:
+    """The device's own EEP from a PING answer (0x606): RORG 8 bits, FUNC 6,
+    TYPE 7, as FHEM decodes it. A real 563.010 answers d2 04 08 = D2-01-01."""
+    if len(answer) < 3:
+        return None
+    v = int.from_bytes(answer[:3], "big") >> 3
+    rorg, func, type_ = v >> 13, (v >> 7) & 0x3F, v & 0x7F
+    if rorg == 0:
+        return None
+    return f"{rorg:02X}-{func:02X}-{type_:02X}"
 
 
 def parse_qr(text: str) -> Optional[Dict[str, Any]]:
@@ -171,6 +191,9 @@ class Recom:
         self.serial_handler = serial_handler
         self.receiver = SysExReceiver()
         self._waiters: List[Tuple[int, int, asyncio.Future]] = []
+        # "esp3" (REMOTE_MAN_COMMAND), "sysex" (app-built telegrams) or None
+        # until the transceiver has answered the first command.
+        self.mode: Optional[str] = None
 
     def handle_rx(self, telegram) -> bool:
         """Called for every SYS_EX telegram; True when it was handled."""
@@ -178,20 +201,37 @@ class Recom:
         if msg is None:
             return True
         function, manufacturer, payload = msg
-        logger.debug(f"ReCom answer from {telegram.sender_hex}: fn 0x{function:03X}, {len(payload)} bytes")
-        for waiter in list(self._waiters):
-            sender, fn, fut = waiter
-            if sender == telegram.sender_id and fn == function and not fut.done():
-                fut.set_result(payload)
-                self._waiters.remove(waiter)
+        self.handle_message(telegram.sender_id, function, payload)
         return True
 
+    def handle_message(self, source: int, function: int, payload: bytes):
+        """One complete answer, from SYS_EX telegrams or decoded by the module."""
+        logger.debug(f"ReCom answer from 0x{source:08X}: fn 0x{function:03X}, {len(payload)} bytes")
+        for waiter in list(self._waiters):
+            sender, fn, fut = waiter
+            if sender == source and fn == function and not fut.done():
+                fut.set_result(payload)
+                self._waiters.remove(waiter)
+
     async def _send(self, sender: int, destination: int, function: int, payload: bytes = b""):
-        seq = random.randint(1, 3)  # SEQ 0 is not allowed
         secret = function in (FN_UNLOCK, FN_LOCK)
+        label = f"ReCom fn 0x{function:03X}"
+        if self.mode != "sysex":
+            rc = await self.serial_handler.send_remote_man(
+                function, MANUFACTURER_MULTI, payload, destination, label, secret=secret)
+            if rc == 0:
+                self.mode = "esp3"
+                return
+            if self.mode == "esp3":
+                raise RecomError(f"transceiver did not take function 0x{function:03X}")
+            reason = "no answer" if rc < 0 else f"return code 0x{rc:02X}"
+            logger.info(f"Transceiver does not take remote management commands ({reason}), "
+                        "sending SYS_EX telegrams instead")
+            self.mode = "sysex"
+        seq = random.randint(1, 3)  # SEQ 0 is not allowed
         for part in sysex_telegrams(function, payload, seq):
             if not await self.serial_handler.send_radio_addressed(
-                    RORG_SYS_EX, sender, part, destination, f"ReCom fn 0x{function:03X}", secret=secret):
+                    RORG_SYS_EX, sender, part, destination, label, secret=secret):
                 raise RecomError(f"transceiver did not take function 0x{function:03X}")
 
     async def _ask(self, sender: int, destination: int, function: int, payload: bytes,
@@ -210,19 +250,35 @@ class Recom:
                     self._waiters.remove(entry)
         raise RecomError(f"no answer to function 0x{function:03X}")
 
-    async def pair(self, destination: int, code: int, sender: int, eep: str,
+    async def pair(self, destination: int, code: int, sender: int, eep: Optional[str],
                    channel: int = 0) -> Dict[str, Any]:
         """Put the app's sender ID into the device's inbound link table."""
-        rorg, func, type_ = (int(x, 16) for x in eep.split("-"))
         steps = []
+        result: Dict[str, Any] = {}
         code_bytes = code.to_bytes(4, "big")
         try:
             for _ in range(2):  # recommended: repeat UNLOCK
                 await self._send(sender, destination, FN_UNLOCK, code_bytes)
                 await asyncio.sleep(0.2)
             steps.append("unlocked")
-            await self._ask(sender, destination, FN_PING, b"", FN_PING_RESPONSE)
+            logger.info(f"ReCom 0x{destination:08X}: commands sent as "
+                        f"{'ESP3 remote management' if self.mode == 'esp3' else 'SYS_EX telegrams'}")
+            pong = await self._ask(sender, destination, FN_PING, b"", FN_PING_RESPONSE)
             steps.append("ping answered")
+            # The device only accepts a link table entry with an EEP it
+            # supports: a 563.010 refused D2-01-00 and took D2-01-01, the
+            # EEP its ping answer reports. Use that one.
+            reported = eep_from_ping(pong)
+            if reported:
+                result["device_eep"] = reported
+                steps.append(f"device reports EEP {reported}")
+                if reported.upper() != str(eep).upper():
+                    logger.warning(f"ReCom 0x{destination:08X}: configured profile {eep}, "
+                                   f"the device reports {reported}; using {reported}")
+                eep = reported
+            if not eep:
+                raise RecomError("the device does not report its profile; add it by Manual Entry and pair it on its page")
+            rorg, func, type_ = (int(x, 16) for x in eep.split("-"))
             meta = await self._ask(sender, destination, FN_LINK_META, b"", FN_LINK_META_RESPONSE)
             if len(meta) < 5:
                 raise RecomError("short link table metadata")
@@ -241,16 +297,27 @@ class Recom:
                                     "eep": f"{e[5]:02X}-{e[6]:02X}-{e[7]:02X}", "channel": e[8]})
             if any(e["id"] == sender for e in entries):
                 steps.append("sender already linked, nothing written")
-                return {"status": "already_linked", "steps": steps}
+                return {"status": "already_linked", "steps": steps, **result}
             if used >= size:
                 raise RecomError(f"inbound link table full ({used} of {size})")
             index = max([e["index"] for e in entries], default=used - 1) + 1
             entry = bytes([index]) + sender.to_bytes(4, "big") + bytes([rorg, func, type_, channel & 0xFF])
-            await self._ask(sender, destination, FN_SET_LINK, bytes([0x00]) + entry, FN_ACK)
+            try:
+                await self._ask(sender, destination, FN_SET_LINK, bytes([0x00]) + entry, FN_ACK)
+            except RecomError:
+                raise RecomError(f"the device did not accept the link table entry "
+                                 f"(sender 0x{sender:08X}, EEP {eep})")
             steps.append(f"sender 0x{sender:08X} written at index {index}")
-            await self._ask(sender, destination, FN_APPLY, bytes([0x80]), FN_ACK)
-            steps.append("changes applied")
-            return {"status": "paired", "steps": steps, "index": index}
+            # Not every device acknowledges APPLY CHANGES (a 563.010 does not,
+            # and switched from the new sender right after); FHEM does not
+            # wait for an answer either. The acknowledged entry counts.
+            try:
+                await self._ask(sender, destination, FN_APPLY, bytes([0x80]), FN_ACK,
+                                timeout=2.0, tries=1)
+                steps.append("changes applied")
+            except RecomError:
+                steps.append("apply changes sent, the device does not acknowledge it")
+            return {"status": "paired", "steps": steps, "index": index, **result}
         finally:
             try:
                 await self._send(sender, destination, FN_LOCK, code_bytes)

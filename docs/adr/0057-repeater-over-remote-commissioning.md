@@ -1,4 +1,4 @@
-# 0049. Radio repeater over Remote Commissioning
+# 0057. Radio repeater over Remote Commissioning
 
 Status: proposed (beta, experimental).
 
@@ -10,7 +10,8 @@ presses. Mains-powered modules such as the NodOn in-wall range can repeat
 telegrams, but the repeater is off by default and NodOn offers no button for
 it: their guide says to set it "on your gateway". That setting is part of
 Remote Commissioning, which the app already speaks for QR pairing
-(ADR-0047).
+(ADR-0047), confirmed on OPUS 563.010 and 563.076 since commands go
+through ESP3 remote management packets (ADR-0051).
 
 ## Decision
 
@@ -28,8 +29,11 @@ Remote Commissioning, which the app already speaks for QR pairing
   stored or logged. Without one the device has to be in its unlock period
   after power-up (5 minutes, Remote Management 2.91); a missing answer says
   so. NodOn in-wall modules have no QR label, so this is their route.
-- Sender: the device's sender ID, else base ID + 1.
-- UI: a *Radio repeater* card on the page of every D2 device, with Read,
+- Sender: the device's sender ID, else the Base ID, as Add Device by QR
+  code does (ADR-0053).
+- Transport: the same as pairing, ESP3 REMOTE_MAN_COMMAND first, app-built
+  SYS_EX telegrams as fallback (ADR-0051).
+- UI: a collapsible *Radio repeater* card, like *Encrypted sending*, on the page of every D2 device, with Read,
   Off, Level 1 and Level 2. Only settings without filters are offered;
   filtered repeating needs filter lists (0x252) and is left out.
 - `POST /api/gateway/recom-repeater/<name>`.
